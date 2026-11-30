@@ -3,7 +3,7 @@ import { EpitreeClient, EpitreeError, type Http } from "./client";
 import { PreviewModal } from "./modals";
 import type { NoteSource } from "./payload";
 import { EpitreeSettingTab } from "./settings";
-import { SyncEngine, type SyncReport } from "./sync";
+import { SyncEngine, type QueuedNote, type SyncReport, type TermsReport } from "./sync";
 import { DEFAULT_SETTINGS, type EpitreeSettings, type SyncState } from "./types";
 
 /** Where the access token is kept: Obsidian's secret storage, not data.json. */
@@ -30,6 +30,31 @@ export function describeReport(report: SyncReport): string {
   return report.message ? `${summary}\n${report.message}` : summary;
 }
 
+function notes(count: number): string {
+  return count === 1 ? "1 note" : `${count.toLocaleString()} notes`;
+}
+
+/**
+ * What the AI found in the "terms" notes just sent, in one notice. Null when
+ * there is nothing to say yet (it hasn't read any of them).
+ */
+export function describeTerms(report: TermsReport): string | null {
+  const sentences: string[] = [];
+  const none = report.none.length === 1 ? `“${report.none[0]}”` : notes(report.none.length);
+  if (report.found) {
+    const terms = report.words === 1 ? "1 term" : `${report.words.toLocaleString()} terms`;
+    sentences.push(`${terms} found in ${notes(report.found)}.`);
+    if (report.none.length) sentences.push(`None in ${none}.`);
+  } else if (report.none.length) {
+    sentences.push(`no terms found in ${none}.`);
+  } else {
+    return null;
+  }
+  if (report.waiting) sentences.push(`The AI is still reading ${notes(report.waiting)}.`);
+  const summary = `Epitree: ${sentences.join(" ")}`;
+  return report.none.length ? `${summary}\nFor short notes, set the folder to “One note is one word”.` : summary;
+}
+
 export default class EpitreePlugin extends Plugin {
   settings: EpitreeSettings = { ...DEFAULT_SETTINGS };
   state: SyncState = { notes: {}, renames: {} };
@@ -37,6 +62,9 @@ export default class EpitreePlugin extends Plugin {
   engine!: SyncEngine;
   private statusEl: HTMLElement | null = null;
   private autoSyncTimer: number | null = null;
+  /** "Terms" notes sent that the AI hasn't read yet, as far as the plugin knows. */
+  private aiReading = 0;
+  private unloaded = false;
 
   async onload(): Promise<void> {
     await this.loadAll();
@@ -124,6 +152,7 @@ export default class EpitreePlugin extends Plugin {
   }
 
   onunload(): void {
+    this.unloaded = true;
     if (this.autoSyncTimer !== null) window.clearInterval(this.autoSyncTimer);
   }
 
@@ -144,8 +173,9 @@ export default class EpitreePlugin extends Plugin {
     this.registerInterval(this.autoSyncTimer);
   }
 
+  /** The status bar: *text*, or while the AI reads notes just sent, that. */
   private setStatus(text: string): void {
-    this.statusEl?.setText(text);
+    this.statusEl?.setText(text || (this.aiReading ? `Epitree: AI reading ${notes(this.aiReading)}…` : ""));
   }
 
   /** Read one note the way the sync engine needs it, from Obsidian's own parse. */
@@ -180,8 +210,9 @@ export default class EpitreePlugin extends Plugin {
       if (!quiet) new Notice("Epitree: choose which folders to send in Settings → Epitree first.");
       return;
     }
+    let report: SyncReport | null = null;
     try {
-      const report = await this.engine.sync(paths);
+      report = await this.engine.sync(paths);
       if (!quiet || report.no_allowance || report.added || report.queued) {
         new Notice(describeReport(report), report.message ? 10_000 : 5_000);
       }
@@ -189,6 +220,27 @@ export default class EpitreePlugin extends Plugin {
       new Notice(`Epitree: ${err instanceof EpitreeError ? err.message : "the sync failed. Try again."}`, 10_000);
     } finally {
       this.setStatus("");
+    }
+    if (report?.queuedNotes.length) await this.watchTerms(report.queuedNotes);
+  }
+
+  /**
+   * Wait for the AI to read the "terms" notes just sent, then say what it
+   * found, or that a note had nothing in it to learn. Otherwise a note that
+   * gives no words looks like a sync that didn't work.
+   */
+  async watchTerms(queued: QueuedNote[]): Promise<void> {
+    this.aiReading += queued.length;
+    this.setStatus("");
+    try {
+      const report = await this.engine.watchTerms(queued, () => !this.unloaded);
+      const message = report && !this.unloaded ? describeTerms(report) : null;
+      if (report && message) new Notice(message, report.none.length ? 10_000 : 5_000);
+    } catch {
+      // Only a message was lost: the words are in Epitree either way.
+    } finally {
+      this.aiReading -= queued.length;
+      if (!this.unloaded) this.setStatus("");
     }
   }
 

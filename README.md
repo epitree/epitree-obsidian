@@ -53,8 +53,17 @@ BRAT checks for new versions of the plugin when Obsidian starts.
 | Send this note | Sends the open note, even if it isn't in one of your folders. |
 | Send every note again | Forgets what was sent and sends everything again. Notes Epitree already has cost nothing. |
 
-**Sync automatically** (off by default) syncs when Obsidian starts and then
-every 30 minutes.
+### When notes are sent
+
+Saving a note sends nothing. Notes are sent when you select the sprout icon or
+run one of the commands above, and, with **Sync automatically** on (off by
+default), when Obsidian starts and then every 30 minutes. An automatic sync
+shows a message only when it sent something.
+
+In "AI finds the terms", the AI reads a note after the sync. The status bar
+shows **Epitree: AI reading 1 note…**, and then a message says how many terms
+it found, or that a note had none. A note of a line or two often has none: for
+such notes, use "One note is one word".
 
 ### How a note is read
 
@@ -101,6 +110,9 @@ only:
   its AI provider, DeepSeek (servers in China). Notes with their own
   definition are not sent to be defined. Your name and email are never
   sent with them. See the [Epitree privacy policy](https://epitree.com/privacy).
+- **After a sync** that sent notes for the AI to read, the plugin asks
+  Epitree, by the notes' paths, whether the AI has read them yet, for up to
+  about 5 minutes.
 - **Your token** is kept in Obsidian's secret storage, not in your vault or
   in `data.json`. You can revoke it in Epitree at any time.
 - The plugin itself collects no analytics or telemetry, shows no ads and does

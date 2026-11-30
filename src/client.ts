@@ -2,7 +2,7 @@
  * Talking to Epitree. The HTTP call is passed in: Obsidian's requestUrl in the
  * plugin (it isn't held to CORS, and works on mobile), a fake in tests.
  */
-import type { ImportResponse, NoteIn, PreviewResponse, StatusResponse } from "./types";
+import type { ImportResponse, NoteIn, OutcomesResponse, PreviewResponse, StatusResponse } from "./types";
 
 export interface HttpRequest {
   url: string;
@@ -87,6 +87,11 @@ export class EpitreeClient {
 
   importNotes(notes: NoteIn[]): Promise<ImportResponse> {
     return this.call("POST", "/api/v1/integrations/obsidian/notes", { notes });
+  }
+
+  /** What the AI has made of these notes so far (up to 500 keys). */
+  noteResults(keys: string[]): Promise<OutcomesResponse> {
+    return this.call("POST", "/api/v1/integrations/obsidian/notes/results", { keys });
   }
 
   status(): Promise<StatusResponse> {
