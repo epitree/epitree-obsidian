@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Notice, TFile, fake, type FakeRequest } from "./obsidian-stub";
-import EpitreePlugin, { TOKEN_SECRET_ID, describeReport } from "../src/main";
+import EpitreePlugin, { TOKEN_SECRET_ID, describeReport, describeTerms } from "../src/main";
 import { PreviewModal } from "../src/modals";
 import type { NoteIn } from "../src/types";
 import { fakeApp, type FakeNote } from "./fake-app";
@@ -248,7 +248,10 @@ describe("syncing from Obsidian", () => {
 });
 
 describe("describeReport", () => {
-  const empty = { added: 0, merged: 0, updated: 0, unchanged: 0, queued: 0, no_allowance: 0, skipped: 0, sent: 0, message: null, upgradeUrl: null, allowance: null };
+  const empty = {
+    added: 0, merged: 0, updated: 0, unchanged: 0, queued: 0, no_allowance: 0, skipped: 0,
+    sent: 0, message: null, upgradeUrl: null, allowance: null, queuedNotes: [],
+  };
 
   it("says when there was nothing to do", () => {
     expect(describeReport(empty)).toBe("Epitree: everything is up to date.");
@@ -258,5 +261,88 @@ describe("describeReport", () => {
     expect(describeReport({ ...empty, added: 3, merged: 1, updated: 2, queued: 1, no_allowance: 4 })).toBe(
       "Epitree: 3 new, 1 joined words you had, 2 updated, 1 sent to the AI to find terms, 4 not imported.",
     );
+  });
+});
+
+describe("what the AI found", () => {
+  const lecture: Record<string, FakeNote> = {
+    "Lectures/this is a test note.md": { content: "this is an example note -> this is a child" },
+  };
+  const statusBar = (plugin: EpitreePlugin) => (plugin as unknown as { statusBar: { text: string } }).statusBar.text;
+
+  async function terms(results: (question: number) => Answer) {
+    let question = 0;
+    answer = (request) => {
+      if (request.url.endsWith("/notes/results")) return results(question++);
+      const notes = (JSON.parse(request.body!) as { notes: NoteIn[] }).notes;
+      return { status: 200, json: { results: notes.map((n) => ({ key: n.key, status: "queued", word_ids: [] })), allowance } };
+    };
+    const env = await loaded(lecture);
+    env.plugin.setToken("ept_x");
+    env.plugin.settings.rules = [{ folder: "Lectures", mode: "terms", keepFolders: true }];
+    return env;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("says when the AI found nothing to learn in a note, and shows it reading meanwhile", async () => {
+    vi.useFakeTimers();
+    const { plugin } = await terms((question) => ({
+      status: 200,
+      json: { results: [{ key: `${plugin.settings.vaultKey}/Lectures/this is a test note.md`, pending: question === 0, word_ids: [] }] },
+    }));
+
+    const syncing = plugin.runSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notices()).toEqual(["Epitree: 1 sent to the AI to find terms."]);
+    expect(statusBar(plugin)).toBe("Epitree: AI reading 1 note…");
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await syncing;
+
+    expect(notices()[1]).toBe(
+      "Epitree: no terms found in “this is a test note”.\nFor short notes, set the folder to “One note is one word”.",
+    );
+    expect(Notice.shown[1].timeout).toBe(10_000);
+    expect(statusBar(plugin)).toBe("");
+  });
+
+  it("says nothing more on an Epitree that can't tell", async () => {
+    vi.useFakeTimers();
+    const { plugin } = await terms(() => ({ status: 404, json: { detail: "Not Found" } }));
+
+    const syncing = plugin.runSync();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await syncing;
+
+    expect(notices()).toEqual(["Epitree: 1 sent to the AI to find terms."]);
+    expect(statusBar(plugin)).toBe("");
+  });
+});
+
+describe("describeTerms", () => {
+  const none = { words: 0, found: 0, none: [], waiting: 0 };
+  const tip = "\nFor short notes, set the folder to “One note is one word”.";
+
+  it("counts the terms found", () => {
+    expect(describeTerms({ ...none, words: 12, found: 3 })).toBe("Epitree: 12 terms found in 3 notes.");
+    expect(describeTerms({ ...none, words: 1, found: 1 })).toBe("Epitree: 1 term found in 1 note.");
+  });
+
+  it("names the one note with no terms, and counts several", () => {
+    expect(describeTerms({ ...none, none: ["Raft"] })).toBe(`Epitree: no terms found in “Raft”.${tip}`);
+    expect(describeTerms({ ...none, none: ["A", "B"] })).toBe(`Epitree: no terms found in 2 notes.${tip}`);
+    expect(describeTerms({ ...none, words: 4, found: 2, none: ["Raft"] })).toBe(
+      `Epitree: 4 terms found in 2 notes. None in “Raft”.${tip}`,
+    );
+  });
+
+  it("says how many are still being read, but only alongside a result", () => {
+    expect(describeTerms({ ...none, words: 2, found: 1, waiting: 3 })).toBe(
+      "Epitree: 2 terms found in 1 note. The AI is still reading 3 notes.",
+    );
+    expect(describeTerms({ ...none, waiting: 3 })).toBeNull();
   });
 });

@@ -21,6 +21,17 @@ import type {
 export const BATCH_SIZE = 50;
 /** Times a request is retried after "too many requests". */
 const RETRIES = 3;
+/** Most notes asked about in one "what did the AI find" request. */
+export const RESULTS_BATCH = 500;
+/**
+ * The waits between asking what the AI found in the notes just sent: often at
+ * first, then less, about 4½ minutes in all. A short note is read in seconds.
+ */
+export const WATCH_DELAYS_MS = [
+  ...Array<number>(6).fill(5_000),
+  ...Array<number>(6).fill(10_000),
+  ...Array<number>(9).fill(20_000),
+];
 
 /** Used by "Import this note" for a note no folder rule covers. */
 export const SINGLE_NOTE_RULE: FolderRule = { folder: "", mode: "word", keepFolders: true };
@@ -43,17 +54,37 @@ export interface SyncDeps {
   sleep: (ms: number) => Promise<void>;
 }
 
+/** A note sent for the AI to find its terms. */
+export interface QueuedNote {
+  key: string;
+  title: string;
+}
+
 export type SyncReport = Record<NoteStatus, number> & {
   sent: number;
   message: string | null;
   upgradeUrl: string | null;
   allowance: Allowance | null;
+  /** The "terms" notes the AI will read, to ask later what it found. */
+  queuedNotes: QueuedNote[];
 };
+
+/** What the AI found in the "terms" notes of one sync. */
+export interface TermsReport {
+  /** Words the notes it has read have now. */
+  words: number;
+  /** Notes it read that have words. */
+  found: number;
+  /** Titles of the notes it read and found nothing to learn in. */
+  none: string[];
+  /** Notes it had not read yet when the watch ended. */
+  waiting: number;
+}
 
 function emptyReport(): SyncReport {
   return {
     added: 0, merged: 0, updated: 0, unchanged: 0, queued: 0, no_allowance: 0, skipped: 0,
-    sent: 0, message: null, upgradeUrl: null, allowance: null,
+    sent: 0, message: null, upgradeUrl: null, allowance: null, queuedNotes: [],
   };
 }
 
@@ -146,6 +177,7 @@ export class SyncEngine {
           if (!note || result.status === "no_allowance") continue;
           state.notes[note.path] = { hash: note.hash, syncedAt: Date.now() };
           delete state.renames[note.path];
+          if (result.status === "queued") report.queuedNotes.push({ key: note.key, title: note.title });
         }
         report.sent += batch.length;
         report.allowance = response.allowance;
@@ -160,6 +192,50 @@ export class SyncEngine {
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * After a sync that sent "terms" notes: ask Epitree now and then, for about
+   * 4½ minutes, what the AI found in them. Returns once it has read them all,
+   * or when the time is up with what is known by then. Null when this Epitree
+   * can't say (a server from before the question), the token stopped working,
+   * or *alive* turns false (the plugin was turned off).
+   */
+  async watchTerms(notes: QueuedNote[], alive: () => boolean = () => true): Promise<TermsReport | null> {
+    const waiting = new Map(notes.map((n) => [n.key, n.title]));
+    const report: TermsReport = { words: 0, found: 0, none: [], waiting: 0 };
+    for (const delay of WATCH_DELAYS_MS) {
+      if (!waiting.size) break;
+      await this.deps.sleep(delay);
+      if (!alive()) return null;
+      const keys = [...waiting.keys()];
+      for (let i = 0; i < keys.length; i += RESULTS_BATCH) {
+        const asked = keys.slice(i, i + RESULTS_BATCH);
+        let results;
+        try {
+          results = (await this.deps.client.noteResults(asked)).results;
+        } catch (err) {
+          if (err instanceof EpitreeError && [401, 404, 405].includes(err.status)) return null;
+          continue; // Offline or busy: ask again next time.
+        }
+        const answered = new Map(results.map((r) => [r.key, r]));
+        for (const key of asked) {
+          const outcome = answered.get(key);
+          if (outcome?.pending) continue;
+          const title = waiting.get(key) ?? key;
+          waiting.delete(key);
+          if (!outcome) continue; // Epitree doesn't have it: nothing to say.
+          if (outcome.word_ids.length) {
+            report.found += 1;
+            report.words += outcome.word_ids.length;
+          } else {
+            report.none.push(title);
+          }
+        }
+      }
+    }
+    report.waiting = waiting.size;
+    return report;
   }
 
   /** A note moved: keep what was sent, and tell Epitree once where it went. */

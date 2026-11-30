@@ -69,6 +69,20 @@ export interface PreviewResponse {
   allowance: Allowance;
 }
 
+/** What the AI has made of one note so far. */
+export interface NoteOutcome {
+  key: string;
+  /** Still waiting for the AI (a read that failed waits for the next sync). */
+  pending: boolean;
+  /** The note's words now. Empty and not pending: the AI found nothing to learn. */
+  word_ids: number[];
+}
+
+export interface OutcomesResponse {
+  /** Only notes Epitree has: a key it doesn't know is left out. */
+  results: NoteOutcome[];
+}
+
 export interface StatusResponse {
   notes: number;
   words: number;
