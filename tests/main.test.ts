@@ -280,28 +280,25 @@ describe("what the AI found", () => {
     const env = await loaded(lecture);
     env.plugin.setToken("ept_x");
     env.plugin.settings.rules = [{ folder: "Lectures", mode: "terms", keepFolders: true }];
+    // No real waiting between questions: the engine's own tests check the waits.
+    (env.plugin.engine as unknown as { deps: { sleep: () => Promise<void> } }).deps.sleep = async () => {};
     return env;
   }
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("says when the AI found nothing to learn in a note, and shows it reading meanwhile", async () => {
-    vi.useFakeTimers();
-    const { plugin } = await terms((question) => ({
-      status: 200,
-      json: { results: [{ key: `${plugin.settings.vaultKey}/Lectures/this is a test note.md`, pending: question === 0, word_ids: [] }] },
-    }));
+    let meanwhile: { status: string; notices: string[] } | null = null;
+    const { plugin } = await terms((question) => {
+      meanwhile ??= { status: statusBar(plugin), notices: notices() };
+      const key = `${plugin.settings.vaultKey}/Lectures/this is a test note.md`;
+      return { status: 200, json: { results: [{ key, pending: question === 0, word_ids: [] }] } };
+    });
 
-    const syncing = plugin.runSync();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(notices()).toEqual(["Epitree: 1 sent to the AI to find terms."]);
-    expect(statusBar(plugin)).toBe("Epitree: AI reading 1 note…");
+    await plugin.runSync();
 
-    await vi.advanceTimersByTimeAsync(10_000);
-    await syncing;
-
+    expect(meanwhile).toEqual({
+      status: "Epitree: AI reading 1 note…",
+      notices: ["Epitree: 1 sent to the AI to find terms."],
+    });
     expect(notices()[1]).toBe(
       "Epitree: no terms found in “this is a test note”.\nFor short notes, set the folder to “One note is one word”.",
     );
@@ -310,12 +307,9 @@ describe("what the AI found", () => {
   });
 
   it("says nothing more on an Epitree that can't tell", async () => {
-    vi.useFakeTimers();
     const { plugin } = await terms(() => ({ status: 404, json: { detail: "Not Found" } }));
 
-    const syncing = plugin.runSync();
-    await vi.advanceTimersByTimeAsync(5_000);
-    await syncing;
+    await plugin.runSync();
 
     expect(notices()).toEqual(["Epitree: 1 sent to the AI to find terms."]);
     expect(statusBar(plugin)).toBe("");
